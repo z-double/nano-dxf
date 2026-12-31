@@ -33,6 +33,7 @@
 - **自定义地物编码**：`FeatureCodeRegistry.register / loadCsv` 注册项目专用码，优先于内置 GB/T 20257 表，解析时自动富化（v1.9.0）
 - **按编码面积报表**：`AreaStats` 按地物编码汇总图斑数/面积，平方米/亩/公顷换算，文本报表 + CSV 导出（v1.9.0）
 - **CSV 属性列**：`CsvWriteConfig.attributeKeys` 将 INSERT 展开的 ATTRIB（宗地号/权利人等）展平为独立列（v1.9.0）
+- **Shapefile 写入便利性**：`ShapefileField` 自定义 DBF 列（字符/数值/日期，支持 ATTRIB tag）、`writeByLayer` 按图层分组一键产出、`writeGeometries` JTS 几何直写（v1.10.0）
 
 ---
 
@@ -44,7 +45,7 @@
 <dependency>
     <groupId>io.github.z-double</groupId>
     <artifactId>nano-dxf</artifactId>
-    <version>1.9.0</version>
+    <version>1.10.0</version>
 </dependency>
 ```
 
@@ -208,6 +209,30 @@ ShapefileWriteConfig cfg = ShapefileWriteConfig.builder()
 
 // 输出：output.shp + output.shx + output.dbf + output.cpg + output.prj
 new ShapefileWriter(cfg).write(result.getEntities(), Paths.get("output.shp"));
+```
+
+#### 自定义 DBF 列 / 分组写出（v1.10.0）
+
+```java
+import com.nanodxf.output.ShapefileField;
+
+ShapefileWriteConfig cfg = ShapefileWriteConfig.builder()
+    .crs("EPSG:4490")
+    .fields(
+        ShapefileField.text("ZDH", "宗地号").length(20),   // C 列，取 ATTRIB tag / 同名属性
+        ShapefileField.number("MJ", "面积").decimals(2),   // N 列，字符串数值自动转换
+        ShapefileField.date("RQ", "RQ", "yyyy-MM-dd"),    // D 列，写出为 yyyyMMdd
+        ShapefileField.of("featureCategory"))             // 内置键，列名自动大写
+    .build();
+
+// 自定义列追加在内置 7 列（LAYER/ETYPE/TEXT/FEAT_CODE/FEAT_TYPE/COLOR/ELEVATION）之后
+
+// 每图层一组 shapefile（文件名自动清洗非法字符/保留名，重名加序号）
+List<ShapefileWriter.LayerFile> files =
+        ShapefileWriter.writeByLayer(result.getEntities(), Paths.get("outDir"), cfg);
+
+// 从任意 JTS 几何列表直接写 Shapefile（无需先构造 CADEntity）
+ShapefileWriter.writeGeometries(polygons, Paths.get("地块.shp"), "地块");
 ```
 
 ### 写出 ARC / CIRCLE / HATCH / INSERT / ELLIPSE / SOLID / 3DFACE / SPLINE

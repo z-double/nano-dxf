@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.function.Function;
 
 /**
  * 将 {@link CADEntity} 列表序列化为 Shapefile 格式（纯 Java 实现，无额外依赖）。
@@ -36,6 +37,8 @@ import java.util.*;
  * <p>DBF 属性字段：LAYER(C64)、ETYPE(C16)、TEXT(C254)、FEAT_CODE(C32)、
  * FEAT_TYPE(C64)、COLOR(N4)、ELEVATION(N{len}.{dp})，其中 len/dp 由
  * {@link ShapefileWriteConfig#getCoordinateDecimalPlaces()} 决定（默认 N10.4）。
+ * v1.10.0 起可通过 {@link ShapefileWriteConfig.Builder#fields(ShapefileField...)}
+ * 追加自定义列（属性键 / ATTRIB tag / 日期 / 数值）。
  *
  * <p>.prj 坐标系写出规则（优先级从高到低）：
  * <ol>
@@ -52,6 +55,11 @@ import java.util.*;
  *     .encoding("GBK")
  *     .build();
  * new ShapefileWriter(cfg).write(entities, Paths.get("output.shp"));
+ *
+ * // v1.10.0 一站式便捷入口
+ * ShapefileWriter.write(entities, Paths.get("output.shp"), cfg);               // 静态带配置
+ * ShapefileWriter.writeByLayer(entities, Paths.get("outDir"), cfg);            // 每图层一组 .shp
+ * ShapefileWriter.writeGeometries(polys, Paths.get("poly.shp"), "地块");       // JTS 几何直接写
  * }</pre>
  */
 public class ShapefileWriter {
@@ -106,6 +114,110 @@ public class ShapefileWriter {
         if (config.getCrs() != null) {
             writePRJ(base.resolveSibling(base.getFileName() + ".prj"), config.getCrs());
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // v1.10.0 一站式便捷入口
+    // -------------------------------------------------------------------------
+
+    /** 默认配置写出等价入口（v1.10.0 静态形式，与实例 {@link #write(List, Path)} 区分）。 */
+    public static void writeWithDefaults(List<CADEntity> entities, Path path) throws IOException {
+        new ShapefileWriter().write(entities, path);
+    }
+
+    /** 指定配置静态写出。 */
+    public static void write(List<CADEntity> entities, Path path,
+                             ShapefileWriteConfig config) throws IOException {
+        new ShapefileWriter(config).write(entities, path);
+    }
+
+    /** 按图层分组的写出结果：图层名、输出文件路径、实体数。 */
+    public record LayerFile(String layer, Path file, int count) {}
+
+    /**
+     * 按图层分组写出（v1.10.0）：每个图层生成一组 {@code .shp/.shx/.dbf/.cpg/.prj} 到
+     * {@code dir}，图层名清洗为安全文件名（非法字符→下划线、Windows 保留名加前缀、
+     * 重名追加序号、空图层名用 {@code "<序号>_DEFAULT_LAYER"}），使用默认配置。
+     *
+     * @return 每图层一条 {@link LayerFile}，按图层首次出现顺序
+     */
+    public static List<LayerFile> writeByLayer(Collection<CADEntity> entities,
+                                               Path dir) throws IOException {
+        return writeByLayer(entities, dir, ShapefileWriteConfig.defaults());
+    }
+
+    /** {@link #writeByLayer(Collection, Path)} 的可配置形式。 */
+    public static List<LayerFile> writeByLayer(Collection<CADEntity> entities,
+                                               Path dir,
+                                               ShapefileWriteConfig config) throws IOException {
+        Objects.requireNonNull(entities, "entities must not be null");
+        Objects.requireNonNull(dir, "dir must not be null");
+        Files.createDirectories(dir);
+
+        Map<String, List<CADEntity>> groups = new LinkedHashMap<>();
+        for (CADEntity e : entities) {
+            String layer = e.getLayer() != null ? e.getLayer() : "";
+            groups.computeIfAbsent(layer, k -> new ArrayList<>()).add(e);
+        }
+
+        ShapefileWriter writer = new ShapefileWriter(config);
+        List<LayerFile> out = new ArrayList<>(groups.size());
+        Set<String> usedNames = new HashSet<>();
+        int idx = 0;
+        for (Map.Entry<String, List<CADEntity>> g : groups.entrySet()) {
+            String stem = uniqueLayerStem(g.getKey(), idx, usedNames);
+            Path file = dir.resolve(stem + ".shp");
+            writer.write(g.getValue(), file);
+            out.add(new LayerFile(g.getKey(), file, g.getValue().size()));
+            idx++;
+        }
+        return out;
+    }
+
+    /**
+     * 从任意 JTS 几何列表写出 Shapefile（v1.10.0）：几何包装为类型 {@code "GEOMETRY"}、
+     * 指定图层名（null/空时用默认图层）的实体后按配置写出，DBF 仅含内置列。
+     */
+    public static void writeGeometries(List<? extends Geometry> geometries, Path path,
+                                       String layer) throws IOException {
+        writeGeometries(geometries, path, layer, ShapefileWriteConfig.defaults());
+    }
+
+    /** {@link #writeGeometries(List, Path, String)} 的可配置形式。 */
+    public static void writeGeometries(List<? extends Geometry> geometries, Path path,
+                                       String layer, ShapefileWriteConfig config) throws IOException {
+        Objects.requireNonNull(geometries, "geometries must not be null");
+        String safeLayer = (layer != null && !layer.isBlank()) ? layer : "GEOM";
+        List<CADEntity> entities = new ArrayList<>(geometries.size());
+        for (Geometry g : geometries) {
+            entities.add(CADEntity.builder("GEOMETRY").layer(safeLayer).geometry(g).build());
+        }
+        new ShapefileWriter(config).write(entities, path);
+    }
+
+    /** 图层名 → 合法文件名词干；重名追加 "_2" 等序号；空名用 "0_默认图层"。 */
+    private static String uniqueLayerStem(String layer, int index, Set<String> used) {
+        String stem = sanitizeLayerStem(layer);
+        if (stem.isEmpty()) stem = index + "_DEFAULT_LAYER";
+        String candidate = stem;
+        int n = 2;
+        while (!used.add(candidate.toUpperCase(Locale.ROOT))) {
+            candidate = stem + "_" + n++;
+        }
+        return candidate;
+    }
+
+    private static final Set<String> WIN_RESERVED = Set.of(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9");
+
+    private static String sanitizeLayerStem(String layer) {
+        if (layer == null) return "";
+        String s = layer.replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|]", "_").replaceAll("[. ]+$", "");
+        if (s.length() > 80) s = s.substring(0, 80);
+        if (WIN_RESERVED.contains(s.toUpperCase(Locale.ROOT))) s = "_" + s;
+        return s;
     }
 
     // -------------------------------------------------------------------------
@@ -508,30 +620,57 @@ public class ShapefileWriter {
     // DBF file writer
     // -------------------------------------------------------------------------
 
-    /**
-     * 动态计算 DBF 字段定义。ELEVATION 字段的小数位数和字段宽度由
-     * {@link ShapefileWriteConfig#getCoordinateDecimalPlaces()} 决定。
-     */
-    private Object[][] dbfFields() {
+    /** DBF 列定义：名称、类型字符（C/N/D）、宽度、小数位、取值函数（null → 空白）。 */
+    private record DbfColumn(String name, char type, int length, int decimals,
+                             Function<CADEntity, String> text,
+                             Function<CADEntity, Number> numeric) {}
+
+    /** 动态计算 DBF 字段定义：内置 7 列 + {@link ShapefileWriteConfig#getFields()}。 */
+    private List<DbfColumn> buildDbfColumns() {
         int dp = config.getCoordinateDecimalPlaces();
         int elevLen = Math.max(10, 6 + dp); // 符号+5位整数+小数点+dp 位小数，最小 10
-        return new Object[][]{
-            {"LAYER",     'C', 64,      0 },
-            {"ETYPE",     'C', 16,      0 },
-            {"TEXT",      'C', 254,     0 },
-            {"FEAT_CODE", 'C', 32,      0 },
-            {"FEAT_TYPE", 'C', 64,      0 },
-            {"COLOR",     'N', 4,       0 },
-            {"ELEVATION", 'N', elevLen, dp},
-        };
+        List<DbfColumn> cols = new ArrayList<>();
+        cols.add(new DbfColumn("LAYER", 'C', 64, 0, e -> str(e.getLayer()), null));
+        cols.add(new DbfColumn("ETYPE", 'C', 16, 0, e -> str(e.getType()), null));
+        cols.add(new DbfColumn("TEXT", 'C', 254, 0, e -> str(e.getProperties().get("text")), null));
+        cols.add(new DbfColumn("FEAT_CODE", 'C', 32, 0, e -> str(e.getProperties().get("featureCode")), null));
+        cols.add(new DbfColumn("FEAT_TYPE", 'C', 64, 0, e -> str(e.getProperties().get("featureType")), null));
+        cols.add(new DbfColumn("COLOR", 'N', 4, 0, null, e -> asNumber(e.getProperties().get("colorAci"))));
+        cols.add(new DbfColumn("ELEVATION", 'N', elevLen, dp,
+                null, e -> asNumber(e.getProperties().get("elevation"))));
+
+        for (ShapefileField f : config.getFields()) {
+            switch (f.getType()) {
+                case NUMERIC -> cols.add(new DbfColumn(f.getName(), 'N', f.getLength(), f.getDecimals(),
+                        null, f::resolveNumber));
+                case DATE -> cols.add(new DbfColumn(f.getName(), 'D', 8, 0,
+                        f::resolveText, null));
+                default -> cols.add(new DbfColumn(f.getName(), 'C', f.getLength(), 0,
+                        f::resolveText, null));
+            }
+        }
+        return cols;
+    }
+
+    private static Number asNumber(Object v) {
+        if (v instanceof Number n) return n;
+        if (v == null) return null;
+        try {
+            String s = v.toString().trim();
+            if (s.isEmpty()) return null;
+            return (s.contains(".") || s.contains("e") || s.contains("E"))
+                    ? Double.parseDouble(s) : Long.parseLong(s);
+        } catch (NumberFormatException ignore) {
+            return null;
+        }
     }
 
     private void writeDBF(Path path, List<CADEntity> entities) throws IOException {
-        Object[][] DBF_FIELDS = dbfFields();
+        List<DbfColumn> columns = buildDbfColumns();
         Charset cs = Charset.forName(config.getEncoding());
-        int numFields  = DBF_FIELDS.length;
+        int numFields  = columns.size();
         int recordSize = 1; // deletion flag
-        for (Object[] f : DBF_FIELDS) recordSize += (int) f[2];
+        for (DbfColumn c : columns) recordSize += c.length();
 
         int headerSize = 32 + 32 * numFields + 1;
         LocalDate today = LocalDate.now();
@@ -550,15 +689,15 @@ public class ShapefileWriter {
             out.write(h.array());
 
             // Field descriptors
-            for (Object[] fd : DBF_FIELDS) {
+            for (DbfColumn c : columns) {
                 ByteBuffer f = ByteBuffer.allocate(32);
-                byte[] nameBytes = ((String) fd[0]).getBytes("ASCII");
+                byte[] nameBytes = c.name().getBytes("ASCII");
                 f.put(nameBytes, 0, Math.min(nameBytes.length, 11));
                 while (f.position() < 11) f.put((byte) 0);
-                f.put((byte)((char) fd[1])); // type
-                f.putInt(0);                  // reserved
-                f.put((byte)(int) fd[2]);     // field length
-                f.put((byte)(int) fd[3]);     // decimal count
+                f.put((byte) c.type()); // type
+                f.putInt(0);             // reserved
+                f.put((byte) c.length());
+                f.put((byte) c.decimals());
                 while (f.position() < 32) f.put((byte) 0);
                 out.write(f.array());
             }
@@ -567,14 +706,13 @@ public class ShapefileWriter {
             // Records
             for (CADEntity e : entities) {
                 out.write(0x20); // not deleted
-                Map<String, Object> props = e.getProperties();
-                writeDbfField(out, str(e.getLayer()),                                  64, cs);
-                writeDbfField(out, str(e.getType()),                               16, cs);
-                writeDbfField(out, str(props.get("text")),                        254, cs);
-                writeDbfField(out, str(props.get("featureCode")),                  32, cs);
-                writeDbfField(out, str(props.get("featureType")),                  64, cs);
-                writeDbfNumeric(out, props.get("colorAci"),                         4, 0);
-                writeDbfNumeric(out, props.get("elevation"), (int)DBF_FIELDS[6][2], (int)DBF_FIELDS[6][3]);
+                for (DbfColumn c : columns) {
+                    if (c.numeric() != null) {
+                        writeDbfNumeric(out, c.numeric().apply(e), c.length(), c.decimals());
+                    } else {
+                        writeDbfField(out, c.text().apply(e), c.length(), cs);
+                    }
+                }
             }
             out.write(0x1A); // EOF marker
         }
@@ -602,7 +740,7 @@ public class ShapefileWriter {
         return new byte[0];
     }
 
-    private void writeDbfNumeric(OutputStream out, Object value, int length, int decimals)
+    private void writeDbfNumeric(OutputStream out, Number value, int length, int decimals)
             throws IOException {
         String formatted;
         if (value == null) {

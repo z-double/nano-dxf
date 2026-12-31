@@ -33,6 +33,7 @@ Pure Java, no third-party CAD dependencies. Auto-detects GBK / UTF-8 encoding. O
 - **Custom feature codes**: `FeatureCodeRegistry.register / loadCsv` — project-specific codes override the built-in GB/T 20257 table, auto-enriched during parsing (v1.9.0)
 - **Area report by feature code**: `AreaStats` — parcel count/area grouped by code, m²/mu/hectare conversion, text report + CSV export (v1.9.0)
 - **CSV attribute columns**: `CsvWriteConfig.attributeKeys` — flattens INSERT-expanded ATTRIB tags (parcel ID, owner, …) into dedicated columns (v1.9.0)
+- **Shapefile writing convenience (v1.10.0)**: `ShapefileField` custom DBF columns (character/numeric/date, ATTRIB-tag aware), `writeByLayer` one-call per-layer export, `writeGeometries` for raw JTS geometry lists
 
 ---
 
@@ -44,7 +45,7 @@ Pure Java, no third-party CAD dependencies. Auto-detects GBK / UTF-8 encoding. O
 <dependency>
     <groupId>io.github.z-double</groupId>
     <artifactId>nano-dxf</artifactId>
-    <version>1.9.0</version>
+    <version>1.10.0</version>
 </dependency>
 ```
 
@@ -254,6 +255,18 @@ ShapefileWriteConfig cfg = ShapefileWriteConfig.builder()
     .encoding("GBK")
     .build();
 new ShapefileWriter(cfg).write(result.getEntities(), Paths.get("output.shp"));
+
+// v1.10.0 — custom DBF columns / per-layer export / raw-geometry export
+ShapefileWriteConfig cfg2 = ShapefileWriteConfig.builder()
+    .crs("EPSG:4490")
+    .fields(
+        ShapefileField.text("ZDH", "宗地号").length(20),  // C column from ATTRIB tag / property
+        ShapefileField.number("MJ", "面积").decimals(2),  // N column, numeric strings coerced
+        ShapefileField.date("RQ", "RQ", "yyyy-MM-dd"))   // D column, written as yyyyMMdd
+    .build();
+List<ShapefileWriter.LayerFile> files =
+        ShapefileWriter.writeByLayer(result.getEntities(), Paths.get("outDir"), cfg2);
+ShapefileWriter.writeGeometries(polygons, Paths.get("parcels.shp"), "地块");
 ```
 
 ### SVG (v1.6.0)

@@ -5,6 +5,21 @@
 
 ---
 
+## [1.10.0] - 2026-12-31
+
+### 新增
+
+- **`ShapefileField` 自定义 DBF 字段**：`ShapefileWriteConfig.fields(...)` 在内置 7 列之后追加自定义列，支持字符（C）/ 数值（N）/ 日期（D）三型。取值键优先 `properties`，未命中回退 INSERT 展开的 ATTRIB tag（`insertAttributes` → `attributes`），与 CSV `attributeKeys` 取值链一致；数值字段的字符串值（如 `"123.456"`）自动转换。中文/非法列名自动回退为 key 的 ASCII 大写形式（DBF 列名 ≤11 字节）；与内置列或彼此重名时 `build()` 抛异常。
+- **`ShapefileWriter.writeByLayer(entities, dir[, config])` 按图层分组写出**：每图层产出一组 `.shp/.shx/.dbf/.cpg/.prj`，图层名清洗为合法文件名（非法字符→下划线、Windows 保留名加前缀、重名追加序号、空图层用 `<序号>_DEFAULT_LAYER`），返回按图层首现顺序的 `LayerFile(layer, file, count)` 列表。
+- **`ShapefileWriter.writeGeometries(geometries, path[, layer][, config])`**：从任意 JTS 几何列表直接写 Shapefile，自动包装为 `GEOMETRY` 类型实体，无需手工构造 `CADEntity`。
+- **静态便捷入口**：`ShapefileWriter.write(entities, path, config)`、`writeWithDefaults(entities, path)`，与实例 `write` 行为一致。
+
+### 变更
+
+- `ShapefileWriter` DBF 写出重构为动态列定义（内置列行为与字节输出完全不变，既有 7 列的顺序、宽度、编码均保持 v1.9.0 语义）。
+
+---
+
 ## [1.9.0] - 2026-11-17
 
 ### 新增

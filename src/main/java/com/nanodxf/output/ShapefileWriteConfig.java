@@ -1,5 +1,13 @@
 package com.nanodxf.output;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
 /**
  * Shapefile 写出配置（Builder 模式）。
  *
@@ -9,11 +17,16 @@ package com.nanodxf.output;
  *     .encoding("GBK")
  *     .coordinateDecimalPlaces(4)
  *     .dimension(ShapefileWriteConfig.ShapeDimension.AUTO)  // 默认，有 Z 自动写 3D
+ *     .fields(ShapefileField.text("ZDH", "宗地号"))          // 自定义 DBF 列：列名 ZDH，取属性/ATTRIB tag "宗地号"
  *     .build();
  * new ShapefileWriter(cfg).write(entities, Paths.get("output.shp"));
  * }</pre>
  */
 public final class ShapefileWriteConfig {
+
+    /** 内置 DBF 列名，自定义字段不得与之冲突。 */
+    static final List<String> RESERVED_DBF_COLUMNS =
+            List.of("LAYER", "ETYPE", "TEXT", "FEAT_CODE", "FEAT_TYPE", "COLOR", "ELEVATION");
 
     /**
      * Shapefile 几何维度控制。
@@ -31,18 +44,22 @@ public final class ShapefileWriteConfig {
     private final String         encoding;
     private final int            coordinateDecimalPlaces;
     private final ShapeDimension dimension;
+    private final List<ShapefileField> fields;
 
     private ShapefileWriteConfig(Builder b) {
         this.crs                     = b.crs;
         this.encoding                = b.encoding;
         this.coordinateDecimalPlaces = b.coordinateDecimalPlaces;
         this.dimension               = b.dimension;
+        this.fields                  = Collections.unmodifiableList(new ArrayList<>(b.fields));
     }
 
     public String         getCrs()                    { return crs; }
     public String         getEncoding()               { return encoding; }
     public int            getCoordinateDecimalPlaces() { return coordinateDecimalPlaces; }
     public ShapeDimension getDimension()              { return dimension; }
+    /** 自定义 DBF 附加字段（v1.10.0），追加在内置 7 列之后；空列表表示仅写内置列。 */
+    public List<ShapefileField> getFields()           { return fields; }
 
     /** 默认配置（无 CRS、GBK 编码、4 位坐标精度、AUTO 维度）。 */
     public static ShapefileWriteConfig defaults() {
@@ -56,6 +73,7 @@ public final class ShapefileWriteConfig {
         private String         encoding               = "GBK";
         private int            coordinateDecimalPlaces = 4;
         private ShapeDimension dimension               = ShapeDimension.AUTO;
+        private final List<ShapefileField> fields      = new ArrayList<>();
 
         /**
          * 坐标参考系标识（如 {@code "EPSG:4490"}），写入 .prj 文件。
@@ -87,6 +105,30 @@ public final class ShapefileWriteConfig {
             return this;
         }
 
-        public ShapefileWriteConfig build() { return new ShapefileWriteConfig(this); }
+        /**
+         * 自定义 DBF 附加字段（v1.10.0），按声明顺序追加在内置 7 列之后。
+         * 重复列名或与内置列（LAYER/ETYPE/TEXT/FEAT_CODE/FEAT_TYPE/COLOR/ELEVATION）
+         * 冲突时抛 {@link IllegalArgumentException}。
+         */
+        public Builder fields(ShapefileField... f) {
+            this.fields.addAll(Arrays.asList(f));
+            return this;
+        }
+
+        /** {@link #fields(ShapefileField...)} 的列表形式。 */
+        public Builder fields(List<ShapefileField> f) {
+            this.fields.addAll(f);
+            return this;
+        }
+
+        public ShapefileWriteConfig build() {
+            Set<String> used = new HashSet<>(RESERVED_DBF_COLUMNS);
+            for (ShapefileField f : fields) {
+                String n = f.getName().toUpperCase(Locale.ROOT);
+                if (!used.add(n))
+                    throw new IllegalArgumentException("DBF 字段名重复或与内置列冲突: " + f.getName());
+            }
+            return new ShapefileWriteConfig(this);
+        }
     }
 }
